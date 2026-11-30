@@ -16,13 +16,6 @@
             <div class="col-md-4"><label>Telefone</label><input type="text" name="phone" class="form-control" value="{{ loan.phone or '' }}"></div>
             <div class="col-md-4"><label>Contato</label><input type="text" name="contact_person" class="form-control" value="{{ loan.contact_person or '' }}"></div>
             <div class="col-md-4"><label>E-mail</label><input type="email" name="contact_email" class="form-control" value="{{ loan.contact_email or '' }}"></div>
-            <div class="col-md-4">
-                <label>Já foi passado para o Pergamum?</label>
-                <select name="pergamum_status" class="form-select">
-                    <option value="Pendente" {% if loan.pergamum_status != 'Sim' %}selected{% endif %}>Pendente</option>
-                    <option value="Sim" {% if loan.pergamum_status == 'Sim' %}selected{% endif %}>Sim</option>
-                </select>
-            </div>
         </div>
     </div>
 

@@ -37,7 +37,6 @@
 </div>
 
 <div class="panel text-end">
-    <a href="{{ url_for('main.loan_contingency_pdf', id=loan.id) }}" target="_blank" class="btn btn-danger me-2"><i class="bi bi-file-earmark-pdf"></i> Baixar PDF</a>
     <a href="{{ url_for('main.loan_contingency_edit', id=loan.id) }}" class="btn btn-primary me-2"><i class="bi bi-pencil"></i> Editar</a>
     <form action="{{ url_for('main.loan_contingency_delete', id=loan.id) }}" method="POST" class="d-inline" onsubmit="return confirm('Tem certeza que deseja excluir este empréstimo? Isso não pode ser desfeito.');">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>

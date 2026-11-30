@@ -1,13 +1,8 @@
 from datetime import date, datetime
-from io import BytesIO
-from flask import Blueprint, render_template, request, redirect, url_for, flash, abort, send_file
+from flask import Blueprint, render_template, request, redirect, url_for, flash, abort
 from flask_login import login_user, logout_user, login_required, current_user
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy import or_
-from reportlab.lib.pagesizes import A4
-from reportlab.pdfgen import canvas
-from openpyxl import Workbook
-from openpyxl.styles import Font
 from .extensions import db
 from .models import *
 from .services import audit, refresh_notifications
@@ -17,6 +12,11 @@ bp = Blueprint("main", __name__)
 def admin_required():
     if not current_user.is_authenticated or current_user.role != "admin":
         abort(403)
+
+
+def notify_loan_created(loan_type, borrower, loan_id):
+    message = f"Novo empréstimo ({loan_type}) registrado para {borrower} por {current_user.name}."
+    db.session.add(Notification(kind="emprestimo_criado", message=message))
 
 @bp.before_app_request
 def require_initial_admin():
@@ -76,7 +76,9 @@ def dashboard():
         "activities": Activity.query.filter(Activity.status != "Concluída").count(),
         "loans_today": ContingencyLoan.query.filter_by(loan_date=date.today()).count(),
         "interlibs": InterLibraryLoan.query.filter_by(status="Pendente").count(),
-        "notifications": Notification.query.filter_by(resolved_at=None).count()
+        "notifications": Notification.query.filter(
+            ~Notification.reads.any(NotificationRead.user_id == current_user.id)
+        ).count()
     }
     return render_template("dashboard.html", stats=stats)
 
@@ -142,31 +144,54 @@ def loan_contingency():
         for i in range(len(book_titles)):
             if book_titles[i].strip():
                 db.session.add(ContingencyLoanItem(loan_id=loan.id, book_title=book_titles[i], copy_code=copy_codes[i] if i < len(copy_codes) else "", item_notes=item_notes[i] if i < len(item_notes) else ""))
+        notify_loan_created("da escola", loan.user_name, loan.id)
         db.session.commit(); flash("Empréstimo registrado!", "success")
         return redirect(url_for("main.loan_contingency"))
 
     query = ContingencyLoan.query
     term = request.args.get("q", "").strip()
-    status_filter = request.args.get("status", "").strip()
-    
+    date_from = request.args.get("data_inicio", "").strip()
+    date_to = request.args.get("data_fim", "").strip()
     if term:
         like = f"%{term}%"
         query = query.filter(or_(ContingencyLoan.user_name.ilike(like), ContingencyLoan.user_registration.ilike(like)))
-    if status_filter:
-        query = query.filter(ContingencyLoan.status == status_filter)
-        
+    if date_from:
+        try: query = query.filter(ContingencyLoan.loan_date >= datetime.strptime(date_from, "%Y-%m-%d").date())
+        except ValueError: date_from = ""
+    if date_to:
+        try: query = query.filter(ContingencyLoan.loan_date <= datetime.strptime(date_to, "%Y-%m-%d").date())
+        except ValueError: date_to = ""
+
     rows = query.order_by(ContingencyLoan.loan_date.desc(), ContingencyLoan.id.desc()).all()
-    return render_template("loan_contingency.html", rows=rows, term=term, status_filter=status_filter, today=date.today())
+    return render_template("loan_contingency.html", rows=rows, term=term, date_from=date_from, date_to=date_to, today=date.today())
+
+@bp.route("/emprestimos/contingencia/<int:id>/pergamum", methods=["POST"])
+@login_required
+def loan_contingency_pergamum_toggle(id):
+    loan = db.get_or_404(ContingencyLoan, id)
+    ja_cadastrado = loan.pergamum_status in ("Cadastrado", "Sim", "Passado")
+    loan.pergamum_status = "Pendente" if ja_cadastrado else "Cadastrado"
+    db.session.commit()
+    if loan.pergamum_status == "Cadastrado":
+        flash("Empréstimo marcado como cadastrado no Pergamum.", "success")
+    else:
+        flash("Empréstimo voltou para Pendente no Pergamum.", "info")
+    return redirect(url_for("main.loan_contingency"))
+
 
 @bp.route("/emprestimos/contingencia/<int:id>/devolver", methods=["POST"])
 @login_required
 def loan_contingency_return(id):
     loan = db.get_or_404(ContingencyLoan, id)
-    if loan.status != "Devolvido":
-        loan.returned_at = datetime.utcnow()
+    if loan.status == "Devolvido":
+        loan.status = "Emprestado"
+        loan.returned_at = None
+        flash("Empréstimo voltou para Emprestado.", "info")
+    else:
         loan.status = "Devolvido"
-        db.session.commit()
-        flash("Devolução registrada com sucesso!", "success")
+        loan.returned_at = datetime.utcnow()
+        flash("Empréstimo marcado como Devolvido.", "success")
+    db.session.commit()
     return redirect(url_for("main.loan_contingency"))
 
 @bp.route("/emprestimos/contingencia/<int:id>")
@@ -209,49 +234,6 @@ def loan_contingency_delete(id):
     flash("Empréstimo excluído.", "success")
     return redirect(url_for("main.loan_contingency"))
 
-@bp.route("/emprestimos/contingencia/<int:id>/pdf")
-@login_required
-def loan_contingency_pdf(id):
-    loan = db.get_or_404(ContingencyLoan, id)
-    buffer = BytesIO(); p = canvas.Canvas(buffer, pagesize=A4); width, height = A4
-    p.setFont("Helvetica-Bold", 16); p.drawString(50, height - 50, "COMPROVANTE DE EMPRÉSTIMO")
-    p.setFont("Helvetica", 10)
-    p.drawString(50, height - 70, f"Data do Empréstimo: {loan.loan_date.strftime('%d/%m/%Y')} | Operador: {loan.operator.name}")
-    p.drawString(50, height - 85, f"Status Atual: {loan.status}")
-    if loan.returned_at: p.drawString(50, height - 100, f"Data da Devolução: {loan.returned_at.strftime('%d/%m/%Y %H:%M')}")
-    
-    p.setFont("Helvetica-Bold", 12); p.drawString(50, height - 130, "DADOS DO SOLICITANTE"); p.line(50, height - 135, 545, height - 135)
-    p.setFont("Helvetica", 10)
-    p.drawString(50, height - 155, f"Nome: {loan.user_name} | CPF: {loan.user_document or '-'}")
-    p.drawString(50, height - 170, f"Cód. Pessoa: {loan.user_registration or '-'} | Tel: {loan.user_phone or '-'}")
-    if loan.expected_return_date: p.drawString(50, height - 185, f"Devolução Prevista: {loan.expected_return_date.strftime('%d/%m/%Y')}")
-    
-    y = height - 215; p.setFont("Helvetica-Bold", 12); p.drawString(50, y, "LIVROS EMPRESTADOS"); p.line(50, y - 5, 545, y - 5)
-    y -= 25; p.setFont("Helvetica-Bold", 10)
-    p.drawString(50, y, "Título"); p.drawString(350, y, "C.E."); p.drawString(450, y, "OBS")
-    p.setFont("Helvetica", 10); y -= 20
-    for item in loan.items:
-        p.drawString(50, y, item.book_title[:50]); p.drawString(350, y, item.copy_code or "-"); p.drawString(450, y, item.item_notes[:15] if item.item_notes else "-")
-        y -= 20
-        if y < 100: p.showPage(); y = height - 50
-    p.line(50, 80, 250, 80); p.drawString(80, 65, "Assinatura do Usuário")
-    p.line(300, 80, 500, 80); p.drawString(340, 65, "Assinatura do Operador")
-    p.save(); buffer.seek(0)
-    return send_file(buffer, as_attachment=True, download_name=f"emprestimo_{loan.id}.pdf", mimetype='application/pdf')
-
-@bp.route("/emprestimos/contingencia/excel")
-@login_required
-def loan_contingency_excel():
-    wb = Workbook(); ws = wb.active; ws.title = "Emprestimos"
-    ws.append(["Data Empréstimo", "Usuário", "CPF", "Cód. Pessoa", "Livros", "Devolução Prevista", "Devolvido Em", "Status", "Operador"])
-    for cell in ws[1]: cell.font = Font(bold=True)
-    for loan in ContingencyLoan.query.order_by(ContingencyLoan.loan_date.desc()).all():
-        livros = ", ".join([item.book_title for item in loan.items])
-        dt_dev = loan.returned_at.strftime('%d/%m/%Y %H:%M') if loan.returned_at else ""
-        ws.append([loan.loan_date.strftime('%d/%m/%Y'), loan.user_name, loan.user_document, loan.user_registration, livros, loan.expected_return_date.strftime('%d/%m/%Y') if loan.expected_return_date else "", dt_dev, loan.status, loan.operator.name])
-    out = BytesIO(); wb.save(out); out.seek(0)
-    return send_file(out, as_attachment=True, download_name="emprestimos.xlsx", mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-
 # ==========================================
 # INTER-BIBLIOTECAS
 # ==========================================
@@ -266,39 +248,63 @@ def loan_interlibrary():
             loan_date=dt_loan,
             campus_origin=request.form.get("campus_origin", "").strip(),
             campus_destination=request.form.get("campus_destination", "").strip(),
-            pergamum_status=request.form.get("pergamum_status", "Pendente"),
             requesting_library=request.form["requesting_library"], address=request.form.get("address"),
             phone=request.form.get("phone"), contact_person=request.form.get("contact_person"), contact_email=request.form.get("contact_email"),
             student_name=request.form.get("student_name"), student_registration=request.form.get("student_registration"),
             book_reference=request.form["book_reference"], copy_code=request.form.get("copy_code"),
             item_value=request.form.get("item_value"), notes=request.form.get("notes"),
-            created_by_id=current_user.id, status="Pendente"
+            created_by_id=current_user.id, status="Emprestado"
         )
-        db.session.add(loan); db.session.commit(); flash("Empréstimo registrado!", "success")
+        db.session.add(loan)
+        notify_loan_created("interbiblioteca", loan.student_name or loan.requesting_library, loan.id)
+        db.session.commit(); flash("Empréstimo registrado!", "success")
         return redirect(url_for("main.loan_interlibrary"))
     
     query = InterLibraryLoan.query
     term = request.args.get("q", "").strip()
-    status_filter = request.args.get("status", "").strip()
-    
+    date_from = request.args.get("data_inicio", "").strip()
+    date_to = request.args.get("data_fim", "").strip()
     if term:
         like = f"%{term}%"
         query = query.filter(or_(InterLibraryLoan.requesting_library.ilike(like), InterLibraryLoan.campus_origin.ilike(like), InterLibraryLoan.campus_destination.ilike(like), InterLibraryLoan.student_name.ilike(like), InterLibraryLoan.student_registration.ilike(like)))
-    if status_filter:
-        query = query.filter(InterLibraryLoan.status == status_filter)
-        
+    if date_from:
+        try: query = query.filter(InterLibraryLoan.loan_date >= datetime.strptime(date_from, "%Y-%m-%d").date())
+        except ValueError: date_from = ""
+    if date_to:
+        try: query = query.filter(InterLibraryLoan.loan_date <= datetime.strptime(date_to, "%Y-%m-%d").date())
+        except ValueError: date_to = ""
+
     rows = query.order_by(InterLibraryLoan.loan_date.desc(), InterLibraryLoan.id.desc()).all()
-    return render_template("loan_interlibrary.html", rows=rows, term=term, status_filter=status_filter)
+    return render_template("loan_interlibrary.html", rows=rows, term=term, date_from=date_from, date_to=date_to)
+
+@bp.route("/emprestimos/interbibliotecas/<int:id>/pergamum", methods=["POST"])
+@login_required
+def loan_interlibrary_pergamum_toggle(id):
+    loan = db.get_or_404(InterLibraryLoan, id)
+    # "Sim" era o valor usado pela versão anterior do sistema.
+    ja_cadastrado = loan.pergamum_status in ("Cadastrado", "Sim", "Passado")
+    loan.pergamum_status = "Pendente" if ja_cadastrado else "Cadastrado"
+    db.session.commit()
+    if loan.pergamum_status == "Cadastrado":
+        flash("Empréstimo marcado como cadastrado no Pergamum.", "success")
+    else:
+        flash("Empréstimo voltou para Pendente no Pergamum.", "info")
+    return redirect(url_for("main.loan_interlibrary"))
+
 
 @bp.route("/emprestimos/interbibliotecas/<int:id>/devolver", methods=["POST"])
 @login_required
 def loan_interlibrary_return(id):
     loan = db.get_or_404(InterLibraryLoan, id)
-    if loan.status != "Devolvido":
-        loan.return_date = date.today()
+    if loan.status == "Devolvido":
+        loan.status = "Emprestado"
+        loan.return_date = None
+        flash("Empréstimo voltou para Emprestado.", "info")
+    else:
         loan.status = "Devolvido"
-        db.session.commit()
-        flash("Devolução registrada com sucesso!", "success")
+        loan.return_date = date.today()
+        flash("Empréstimo marcado como Devolvido.", "success")
+    db.session.commit()
     return redirect(url_for("main.loan_interlibrary"))
 
 @bp.route("/emprestimos/interbibliotecas/<int:id>")
@@ -318,7 +324,6 @@ def loan_interlibrary_edit(id):
             
         loan.campus_origin = request.form.get("campus_origin", "").strip()
         loan.campus_destination = request.form.get("campus_destination", "").strip()
-        loan.pergamum_status = request.form.get("pergamum_status", "Pendente")
         loan.requesting_library = request.form["requesting_library"]; loan.address = request.form.get("address")
         loan.phone = request.form.get("phone"); loan.contact_person = request.form.get("contact_person")
         loan.contact_email = request.form.get("contact_email"); loan.student_name = request.form.get("student_name")
@@ -335,46 +340,6 @@ def loan_interlibrary_delete(id):
     loan = db.get_or_404(InterLibraryLoan, id)
     db.session.delete(loan); db.session.commit(); flash("Solicitação excluída.", "success")
     return redirect(url_for("main.loan_interlibrary"))
-
-@bp.route("/emprestimos/interbibliotecas/<int:id>/pdf")
-@login_required
-def loan_interlibrary_pdf(id):
-    loan = db.get_or_404(InterLibraryLoan, id)
-    buffer = BytesIO(); p = canvas.Canvas(buffer, pagesize=A4); width, height = A4
-    p.setFont("Helvetica-Bold", 16); p.drawString(50, height - 50, "RECIBO DE EMPRÉSTIMO INTER-BIBLIOTECAS")
-    p.setFont("Helvetica", 10)
-    p.drawString(50, height - 70, f"Data do Empréstimo: {loan.loan_date.strftime('%d/%m/%Y') if loan.loan_date else '-'} | Operador: {loan.operator.name} | Status: {loan.status}")
-    if loan.return_date: p.drawString(50, height - 85, f"Data da Devolução: {loan.return_date.strftime('%d/%m/%Y')}")
-    
-    p.setFont("Helvetica-Bold", 12); p.drawString(50, height - 115, "INSTITUIÇÃO SOLICITANTE"); p.line(50, height - 120, 545, height - 120)
-    p.setFont("Helvetica", 10)
-    p.drawString(50, height - 140, f"Biblioteca: {loan.requesting_library}")
-    p.drawString(50, height - 155, f"Endereço: {loan.address or '-'} | Tel: {loan.phone or '-'}")
-    p.drawString(50, height - 170, f"Contato: {loan.contact_person or '-'} | E-mail: {loan.contact_email or '-'}")
-    p.drawString(50, height - 190, f"Solicitante: {loan.student_name or '-'} | Matrícula: {loan.student_registration or '-'}")
-    
-    y = height - 225; p.setFont("Helvetica-Bold", 12); p.drawString(50, y, "INFORMAÇÕES DO ITEM"); p.line(50, y - 5, 545, y - 5)
-    p.setFont("Helvetica", 10); y -= 25
-    p.drawString(50, y, f"Referência: {loan.book_reference}"); y -= 20
-    p.drawString(50, y, f"Cód. Exemplar: {loan.copy_code or '-'} | Valor: {loan.item_value or '-'}")
-    if loan.notes: y -= 20; p.drawString(50, y, f"Observações: {loan.notes}")
-    
-    p.line(50, 80, 250, 80); p.drawString(80, 65, "Assinatura do Emprestador")
-    p.line(300, 80, 500, 80); p.drawString(340, 65, "Assinatura do Solicitante")
-    p.save(); buffer.seek(0)
-    return send_file(buffer, as_attachment=True, download_name=f"interbiblioteca_{loan.id}.pdf", mimetype='application/pdf')
-
-@bp.route("/emprestimos/interbibliotecas/excel")
-@login_required
-def loan_interlibrary_excel():
-    wb = Workbook(); ws = wb.active; ws.title = "Inter_Bibliotecas"
-    ws.append(["Data Empréstimo", "Campus de Origem", "Campus de Destino", "Biblioteca", "Solicitante", "Matrícula", "Referência", "Devolvido Em", "Status", "Passado para Pergamum"])
-    for cell in ws[1]: cell.font = Font(bold=True)
-    for loan in InterLibraryLoan.query.order_by(InterLibraryLoan.loan_date.desc()).all():
-        dt_dev = loan.return_date.strftime('%d/%m/%Y') if loan.return_date else ""
-        ws.append([loan.loan_date.strftime('%d/%m/%Y') if loan.loan_date else "", loan.campus_origin or "", loan.campus_destination or "", loan.requesting_library, loan.student_name, loan.student_registration, loan.book_reference, dt_dev, loan.status, loan.pergamum_status or "Pendente"])
-    out = BytesIO(); wb.save(out); out.seek(0)
-    return send_file(out, as_attachment=True, download_name="interbibliotecas.xlsx", mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
 # ==========================================
 # CHAT, NOTIFICAÇÕES E USUÁRIOS
@@ -394,16 +359,30 @@ def chat():
 @login_required
 def notifications():
     refresh_notifications()
-    rows = Notification.query.order_by(Notification.resolved_at.is_(None).desc(), Notification.created_at.desc()).all()
-    return render_template("notifications.html", rows=rows)
+    rows = Notification.query.order_by(Notification.created_at.desc()).all()
+    read_ids = {r.notification_id for r in NotificationRead.query.filter_by(user_id=current_user.id).all()}
+    return render_template("notifications.html", rows=rows, read_ids=read_ids)
 
 @bp.route("/notificacoes/<int:nid>/lida", methods=["POST"])
 @login_required
 def notification_read(nid):
     n = db.get_or_404(Notification, nid)
-    if not NotificationRead.query.filter_by(notification_id=n.id, user_id=current_user.id).first():
+    existing = NotificationRead.query.filter_by(notification_id=n.id, user_id=current_user.id).first()
+    if not existing:
         db.session.add(NotificationRead(notification_id=n.id, user_id=current_user.id))
-    db.session.commit(); return redirect(url_for("main.notifications"))
+        db.session.commit()
+    return redirect(url_for("main.notifications"))
+
+@bp.route("/notificacoes/marcar-todas-lidas", methods=["POST"])
+@login_required
+def notifications_read_all():
+    already_read = {r.notification_id for r in NotificationRead.query.filter_by(user_id=current_user.id).all()}
+    unread = Notification.query.filter(~Notification.id.in_(already_read)).all() if already_read else Notification.query.all()
+    for n in unread:
+        db.session.add(NotificationRead(notification_id=n.id, user_id=current_user.id))
+    db.session.commit()
+    flash("Todas as notificações foram marcadas como lidas.", "success")
+    return redirect(url_for("main.notifications"))
 
 @bp.route("/usuarios", methods=["GET", "POST"])
 @login_required

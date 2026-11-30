@@ -11,7 +11,6 @@ def inject_globals():
         from .extensions import db
         
         unread_notifications = Notification.query.filter(
-            Notification.resolved_at.is_(None),
             ~Notification.reads.any(NotificationRead.user_id == current_user.id),
         ).count()
         

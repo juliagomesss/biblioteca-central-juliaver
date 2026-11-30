@@ -42,6 +42,13 @@ def create_app(config_class=Config):
             db.create_all()
             # Compatibilidade com bancos já existentes: db.create_all() não adiciona colunas.
             inspector = inspect(db.engine)
+            if "contingency_loan" in inspector.get_table_names():
+                existing_columns = {column["name"] for column in inspector.get_columns("contingency_loan")}
+                if "pergamum_status" not in existing_columns:
+                    with db.engine.begin() as connection:
+                        connection.execute(text(
+                            "ALTER TABLE contingency_loan ADD COLUMN pergamum_status VARCHAR(20) NOT NULL DEFAULT 'Pendente'"
+                        ))
             if "inter_library_loan" in inspector.get_table_names():
                 existing_columns = {column["name"] for column in inspector.get_columns("inter_library_loan")}
                 new_columns = {

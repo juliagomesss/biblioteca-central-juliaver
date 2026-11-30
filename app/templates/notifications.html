@@ -3,49 +3,33 @@
 
 {% block content %}
 <div class="panel">
-    <h3>Suas Notificações</h3>
-    
+    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+        <h3 class="mb-0">Suas Notificações</h3>
+        <form action="{{ url_for('main.notifications_read_all') }}" method="POST">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
+            <button type="submit" class="btn btn-sm btn-outline-primary"><i class="bi bi-check2-all"></i> Marcar todas como lidas</button>
+        </form>
+    </div>
     <div class="table-responsive mt-3">
-        <table class="table table-hover">
-            <thead>
-                <tr>
-                    <th>Status</th>
-                    <th>Mensagem</th>
-                    <th>Data</th>
-                    <th>Ação</th>
-                </tr>
-            </thead>
+        <table class="table table-hover align-middle">
+            <thead><tr><th>Status</th><th>Mensagem</th><th>Data</th><th>Ação</th></tr></thead>
             <tbody>
                 {% for n in rows %}
-                <tr class="{% if n.resolved_at %}text-muted{% endif %}">
-                    <td>
-                        {% if n.resolved_at %}
-                            <span class="badge bg-secondary">Lida</span>
-                        {% else %}
-                            <span class="badge bg-primary">Nova</span>
-                        {% endif %}
-                    </td>
-                    <td>
-                        {% if n.resolved_at %}<s>{{ n.message }}</s>{% else %}<strong>{{ n.message }}</strong>{% endif %}
-                    </td>
+                {% set lida = n.id in read_ids %}
+                <tr class="{% if lida %}text-muted{% endif %}">
+                    <td>{% if lida %}<span class="badge bg-secondary">Lida</span>{% else %}<span class="badge bg-primary">Nova</span>{% endif %}</td>
+                    <td>{% if lida %}{{ n.message }}{% else %}<strong>{{ n.message }}</strong>{% endif %}</td>
                     <td>{{ n.created_at.strftime('%d/%m/%Y %H:%M') }}</td>
                     <td>
-                        {% if not n.resolved_at %}
+                        {% if not lida %}
                         <form action="{{ url_for('main.notification_read', nid=n.id) }}" method="POST" class="d-inline">
                             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
                             <button type="submit" class="btn btn-sm btn-outline-primary">Marcar como lida</button>
                         </form>
-                        {% endif %}
+                        {% else %}<span class="text-muted small">—</span>{% endif %}
                     </td>
                 </tr>
-                {% else %}
-                <tr>
-                    <td colspan="4" class="text-center text-muted py-4">
-                        <i class="bi bi-bell-slash fs-3 d-block mb-2"></i>
-                        Nenhuma notificação pendente.
-                    </td>
-                </tr>
-                {% endfor %}
+                {% else %}<tr><td colspan="4" class="text-center text-muted py-4"><i class="bi bi-bell-slash fs-3 d-block mb-2"></i>Nenhuma notificação.</td></tr>{% endfor %}
             </tbody>
         </table>
     </div>

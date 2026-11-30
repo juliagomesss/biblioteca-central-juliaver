@@ -44,6 +44,7 @@ class ContingencyLoan(db.Model):
     user_phone = db.Column(db.String(40))
     user_registration = db.Column(db.String(60))
     notes = db.Column(db.Text)
+    pergamum_status = db.Column(db.String(20), nullable=False, default="Pendente")
     
     # NOVOS CAMPOS
     returned_at = db.Column(db.DateTime, nullable=True) 
