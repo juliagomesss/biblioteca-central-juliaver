@@ -5,33 +5,61 @@ Sistema centralizado de gerenciamento de biblioteca com Flask.
 ## Iniciar
 
 1. Instale Python 3.11 ou superior.
-2. Abra o terminal nesta pasta.
-3. Instale as dependências uma única vez:
+2. Abra o terminal do VS Code nesta pasta.
+3. Instale as dependências:
 
+```bash
 pip install -r requirements.txt
+```
 
-4. Execute:
+4. (Recomendado) Crie seu arquivo `.env` copiando `.env.example`. No PowerShell do VS Code, use:
 
+```powershell
+Copy-Item .env.example .env
+```
+
+5. Gere uma chave secreta aleatória sempre que precisar criar ou trocar a `SECRET_KEY`:
+
+```bash
+python -c "import secrets; print(secrets.token_hex(32))"
+```
+
+Copie o resultado e cole no `.env`, depois de `SECRET_KEY=`. Não compartilhe essa chave e nunca envie o arquivo `.env` ao GitHub.
+
+6. Execute o sistema:
+
+```bash
 flask run
+```
 
-5. Acesse http://127.0.0.1:5000.
+7. Acesse http://127.0.0.1:5000. Na primeira abertura, crie o Administrador Geral com seus próprios dados.
 
-**Não é necessário criar banco, tabelas, usuário SQL, arquivo `.env`, executar migrações ou rodar comandos de configuração.** Na primeira inicialização, o sistema cria automaticamente o banco SQLite local e todas as tabelas. Na primeira tela, crie seu Administrador Geral com nome, login, e-mail e senha próprios. A conta é criada apenas uma vez; depois disso, o sistema apresenta a tela de login.
+O banco e as tabelas são criados automaticamente. Não é necessário criar tabelas manualmente nem executar comandos SQL.
 
-## Banco de dados
+## Banco de dados e acesso em mais de um computador
 
-Por padrão, o sistema usa SQLite em `instance/biblioteca.db`, criado automaticamente. Isso permite iniciar com apenas `flask run`, sem instalar ou configurar um servidor de banco.
+**Atenção: o SQLite padrão não sincroniza computadores.** Ele salva os registros no arquivo `instance/biblioteca.db` da máquina em que o sistema está sendo executado. Por isso, ao abrir uma cópia do projeto em outro computador, esse outro computador terá outro banco (inicialmente vazio). O arquivo do banco também é ignorado pelo Git de propósito; não é seguro nem confiável tentar sincronizá-lo pelo GitHub.
 
-**Importante:** o SQLite padrão guarda os dados em um arquivo dentro daquela máquina. Copiar ou abrir o projeto em outro computador não compartilha esse arquivo. Para que todos os computadores vejam os mesmos cadastros, é necessário hospedar um banco PostgreSQL em um serviço acessível pela equipe e configurar a mesma `DATABASE_URL` no ambiente de execução de todos.
+Se a equipe precisa enxergar os mesmos usuários, livros e empréstimos em computadores diferentes, é necessário usar um banco PostgreSQL hospedado na internet. Faça assim:
 
-Exemplo de variável de ambiente (use os dados reais fornecidos pelo serviço de hospedagem; não publique a senha no GitHub):
+1. Crie um banco PostgreSQL em um serviço como Neon, Supabase ou Render.
+2. Copie a URL de conexão PostgreSQL fornecida pelo serviço.
+3. Em **cada computador** (ou nas variáveis de ambiente da hospedagem), configure a variável `DATABASE_URL` com essa mesma URL. No `.env`, ela fica assim:
 
 ```env
 DATABASE_URL=postgresql+psycopg://USUARIO:SENHA@HOST:5432/NOME_DO_BANCO
-SECRET_KEY=uma-chave-aleatoria-longa
+SECRET_KEY=COLE_AQUI_A_CHAVE_GERADA
 ```
 
-A aplicação cria as tabelas automaticamente no primeiro início, mas não cria a instância PostgreSQL nem fornece credenciais. Em hospedagens como Render, Neon ou Supabase, copie a URL de conexão PostgreSQL e cadastre-a como variável `DATABASE_URL`. Todos os acessos precisam apontar para o mesmo banco. Os dados que já estão no SQLite local não são transferidos automaticamente; faça uma migração/importação antes de passar a usar o banco hospedado.
+4. Instale as dependências com `pip install -r requirements.txt` e inicie com `flask run`.
+
+Quando `DATABASE_URL` estiver configurada, o aplicativo usa o PostgreSQL em vez do SQLite local. Todas as máquinas que usam a mesma URL passam a consultar o mesmo banco. **Não publique a URL nem a senha no GitHub.** Cadastre os mesmos valores como variáveis privadas no serviço de hospedagem, se aplicável.
+
+### E os dados que já estão no meu computador?
+
+Os dados existentes em `instance/biblioteca.db` continuam no banco SQLite antigo; configurar PostgreSQL não os copia automaticamente. Antes de trocar o banco usado pela equipe, é necessário fazer uma migração/importação dos registros existentes. Guarde uma cópia de segurança do arquivo `instance/biblioteca.db` até confirmar que os dados foram transferidos corretamente.
+
+Para uso em apenas um computador, não configure `DATABASE_URL`: o sistema continuará usando o SQLite local automaticamente.
 
 ## Recursos
 
